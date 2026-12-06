@@ -133,15 +133,16 @@ def delete_recipe(recipe_id):
     return "", 204
 
 
-if __name__ == "__main__":
-    app.run(debug=True)
+
 
 
 
 @app.post("/register")
 def register():
     data = request.get_json(silent=True) or {}
-
+    print("CONTENT TYPE:", request.content_type)
+    print("RAW BODY:", request.get_data(as_text=True))
+    print("PARSED JSON:", data)
     username = (data.get("username") or "").strip()
     email = (data.get("email") or "").strip()
     password = (data.get("password") or "").strip()
@@ -177,12 +178,13 @@ def register():
     
 @app.post("/login")
 def login():
-    data = request.get_json() or {}
-    username = data.get("username")
-    password = data.get("password")
+    data = request.get_json(silent=True) or {}
+
+    username = (data.get("username") or "").strip()
+    password = data.get("password") or ""
 
     if not username or not password:
-        return jsonify({"error": "Invalid username or password"}), 401
+        return jsonify({"error": "username and password are required"}), 400
 
     db = get_db()
     user = db.execute(
@@ -197,3 +199,7 @@ def login():
         "id": user["id"],
         "username": user["username"]
     }), 200
+    
+    
+if __name__ == "__main__":
+    app.run(debug=True)
