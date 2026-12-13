@@ -5,9 +5,17 @@ and it trusts everyone. There is no authentication and no authorization yet.
 That is the point: you will add both, lesson by lesson, in Units 2 and 3.
 """
 
-import sqlite3
-
+import sqlite3, os, jwt
+from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash, check_password_hash
+from datetime import datetime, timedelta, timezone
+
+
+load_dotenv()
+JWT_SECRET = os.getenv("JWT_SECRET")
+if JWT_SECRET is None:
+    raise RuntimeError("JWT_SECRET is not set")
+
 
 def hash_password(password: str) -> str:
     return generate_password_hash(password)
@@ -65,12 +73,43 @@ def get_recipe(recipe_id):
     return jsonify(recipe_to_dict(row))
 
 
+
 @app.post("/recipes")
 def create_recipe():
+    # 1. Read Authorization header
+    auth_header = request.headers.get("Authorization")
+
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return jsonify({"error": "Missing or invalid Authorization header"}), 401
+
+    # 2. Extract JWT
+    token = auth_header.split(" ", 1)[1]
+
+    # 3. Verify JWT signature and expiration
+    try:
+        payload = jwt.decode(
+            token,
+            JWT_SECRET,
+            algorithms=["HS256"]
+        )
+    except jwt.InvalidTokenError:
+        return jsonify({"error": "Invalid token"}), 401
+
+    # 4. Retrieve authenticated user ID
+    g.user_id = payload.get("sub")
+    print("AUTH user_id:", g.user_id)
+
+    if not g.user_id:
+        return jsonify({"error": "Invalid token payload"}), 401
+
+    # 5. Existing recipe creation logic
     data = request.get_json(silent=True)
+
     if not data or not data.get("title") or not data.get("ingredients"):
         return jsonify({"error": "title and ingredients are required"}), 400
+
     db = get_db()
+
     try:
         cur = db.execute(
             "INSERT INTO recipes (title, ingredients, instructions, is_public)"
@@ -83,17 +122,39 @@ def create_recipe():
             ),
         )
         db.commit()
+
     except sqlite3.IntegrityError:
         return jsonify({"error": "a recipe with that title already exists"}), 409
+
     row = db.execute(
         "SELECT * FROM recipes WHERE id = ?", (cur.lastrowid,)
     ).fetchone()
+
     return jsonify(recipe_to_dict(row)), 201
+
 
 
 @app.patch("/recipes/<int:recipe_id>")
 def update_recipe(recipe_id):
+    auth_header = request.headers.get("Authorization")
+
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return jsonify({"error": "Missing or invalid Authorization header"}), 401
+
+    token = auth_header.split(" ", 1)[1]
+
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        return jsonify({"error": "Invalid token"}), 401
+
+    g.user_id = payload.get("sub")
+
+    if not g.user_id:
+        return jsonify({"error": "Invalid token payload"}), 401    
+
     data = request.get_json(silent=True)
+    print("RAW JSON DATA:", data)
     if not data:
         return jsonify({"error": "a JSON body is required"}), 400
     fields, values = [], []
@@ -125,6 +186,23 @@ def update_recipe(recipe_id):
 
 @app.delete("/recipes/<int:recipe_id>")
 def delete_recipe(recipe_id):
+    auth_header = request.headers.get("Authorization")
+
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return jsonify({"error": "Missing or invalid Authorization header"}), 401
+
+    token = auth_header.split(" ", 1)[1]
+
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        return jsonify({"error": "Invalid token"}), 401
+
+    g.user_id = payload.get("sub")
+
+    if not g.user_id:
+        return jsonify({"error": "Invalid token payload"}), 401
+    
     db = get_db()
     cur = db.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
     db.commit()
@@ -195,9 +273,21 @@ def login():
     if not user or not check_password_hash(user["password_hash"], password):
         return jsonify({"error": "Invalid username or password"}), 401
 
+    # Generate JWT after successful authentication
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    payload = {
+        "sub": str(user["id"]),
+        "username": user["username"],
+        "exp": expires_at
+    }
+
+    token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
     return jsonify({
         "id": user["id"],
-        "username": user["username"]
+        "username": user["username"],
+        "token": token
     }), 200
     
     
